@@ -892,7 +892,7 @@ fn process(txt: &Path, cfg: &Cfg, state: &mut Map<String, Value>, vps: &[Voicepr
     let out_path = processed().join(&key);
     let text = read_text(txt)?;
     if !diarized || spans.is_empty() {
-        common::write_atomic(&out_path, &text)?;
+        write_transcript(&out_path, &text)?;
         let mut e = kept(&prev);
         record_inbox_audio(&mut e, &prev, &txt_stem);
         for (k, v) in [("source", src_sig), ("status", json!("no-speakers")), ("session", json!(session_hex)),
@@ -922,7 +922,7 @@ fn process(txt: &Path, cfg: &Cfg, state: &mut Map<String, Value>, vps: &[Voicepr
     for lab in all_labels.iter().filter(|l| !label_spk.iter().any(|(k, _)| k == *l)) {
         log(&format!("{key}: could not tell which speaker '{lab}' is; left as is"));
     }
-    common::write_atomic(&out_path, &text::relabel(&text, &new_label_for))?;
+    write_transcript(&out_path, &text::relabel(&text, &new_label_for))?;
 
     let away = not_in_call(&prev);
     let mut unresolved: Vec<String> = result.iter()
@@ -963,6 +963,21 @@ fn process(txt: &Path, cfg: &Cfg, state: &mut Map<String, Value>, vps: &[Voicepr
     log(&format!("{key} ({reason}): {} [{}s]{}", summary.join(", "), py::float_repr(seconds_taken),
                  if unresolved.is_empty() { String::new() } else { format!("; unresolved: {}", unresolved.join(", ")) }));
     Ok(true)
+}
+
+/// Write the named transcript into processed/. A re-check (new voiceprints, a speaker renamed)
+/// leaves an unchanged file alone and keeps the date of a changed one, so the folder's "Date
+/// Modified" stays the date the transcript first arrived.
+fn write_transcript(path: &Path, text: &str) -> Result<()> {
+    let before = fs::metadata(path).and_then(|m| m.modified()).ok();
+    if before.is_some() && fs::read_to_string(path).is_ok_and(|t| t == text) {
+        return Ok(());
+    }
+    common::write_atomic(path, text)?;
+    if let Some(t) = before {
+        fs::File::options().write(true).open(path)?.set_modified(t)?;
+    }
+    Ok(())
 }
 
 /// On the first processing, note which files in the recordings folder are this recording's audio.
@@ -1633,6 +1648,23 @@ mod reuse_tests {
         assert_eq!(c, format!("{old}.txt"));
         assert_eq!(load_json_obj(&state_file())[&c]["not_in_call"], json!(["C3"]));
         std::env::remove_var("RECORDINGS_ROOT");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recheck_keeps_the_transcript_date() {
+        let dir = std::env::temp_dir().join(format!("date-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("t.txt");
+        write_transcript(&p, "a").unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        fs::File::options().write(true).open(&p).unwrap().set_modified(old).unwrap();
+        write_transcript(&p, "a").unwrap();
+        assert_eq!(fs::metadata(&p).unwrap().modified().unwrap(), old);
+        write_transcript(&p, "b").unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "b");
+        assert_eq!(fs::metadata(&p).unwrap().modified().unwrap(), old);
         let _ = fs::remove_dir_all(&dir);
     }
 
